@@ -56,7 +56,7 @@ def decode(raw):
     return b
 
 
-def verify_pair(original, candidate, features=None, *, expected_version=None, expected_tag=None):
+def verify_pair(original, candidate, features=None, *, expected_version=None, expected_tag=None, expected_model=None):
     # Trusted published data only: do not accept a candidate's own manifest as its specification.
     requested_features = features is not None
     source = json.loads((HERE / 'resources/input.json').read_text())
@@ -67,6 +67,11 @@ def verify_pair(original, candidate, features=None, *, expected_version=None, ex
         need(re.fullmatch(r'[0-9]{2}\.[0-9]{2}', expected_version), 'Invalid expected version')
         expected_tag = 'p0' if expected_tag is None else expected_tag
         need(re.fullmatch(r'[a-z][0-9]', expected_tag), 'Invalid expected tag')
+    model_profile = None
+    if expected_model is not None:
+        models = json.loads((HERE / 'resources/models.json').read_text())
+        need(expected_model in models, 'Unknown expected model')
+        model_profile = models[expected_model]
     a, b = decode(original), decode(candidate)
     need(a[:112] == b[:112] and a[128:581844] == b[128:581844] and
          a[82389555:-16] == b[82389555:-16], 'Non-EG module or header changed')
@@ -79,9 +84,10 @@ def verify_pair(original, candidate, features=None, *, expected_version=None, ex
         features=[]
         for name,offset in [('video-recording',0x62E150),('log-colour',0xFBA508),('still-photo-tools',0x40EC8D24-0x40160000),('raw-precapture',0xE0FE90)]:
             if old[offset:offset+4]!=new[offset:offset+4]:features.append(name)
-    need(features and len(features)==len(set(features)) and set(features)<=set(order),'Invalid feature selection')
+    need((features or model_profile is not None) and len(features)==len(set(features)) and set(features)<=set(order),
+         'Invalid feature selection')
     features=[f for f in order if f in features]
-    profile=profiles['+'.join(features)]
+    patch_indices = profiles['+'.join(features)]['patches'] if features else ()
     identity=new[0x14EAA90:0x14EAA98]
     old_identity=old[0x14EAA90:0x14EAA98]
     if expected_version is not None:
@@ -96,7 +102,7 @@ def verify_pair(original, candidate, features=None, *, expected_version=None, ex
     module = b'eg2070_' + identity[:5].replace(b'.',b'') + identity[6:] + b'.bi'
     need(b[112:128] == module.ljust(16,b'\0'), 'Output directory EG name mismatch')
     expected={}
-    for index in profile['patches']:
+    for index in patch_indices:
         e=recipes['patches'][index]
         start,size=int(e['offset'],16),e['bytes']
         need(sha(old[start:start+size])==e['old_sha256'],'Input patch bytes differ')
@@ -106,6 +112,17 @@ def verify_pair(original, candidate, features=None, *, expected_version=None, ex
         size = e['bytes']
         need(sha(new[start:start+size]) == e['new_sha256'], 'Output differs from reviewed feature patch bytes')
         spans.append((start,start+size))
+    if model_profile is not None:
+        model_start = int(model_profile['offset'], 16)
+        model_size = model_profile['bytes']
+        model_end = model_start + model_size
+        write_start = model_start + model_profile['parameter_offset']
+        need(0 <= model_start < write_start < model_end <= len(old) - 2, 'Reviewed model range is outside EG')
+        need(a[112:128].rstrip(b'\0') == model_profile['module'].encode('ascii'), 'Unexpected original model module')
+        need(sha(old[model_start:model_end]) == model_profile['stock_sha256'], 'Original model hash differs')
+        need(sha(new[model_start:model_end]) == model_profile['sha256'], 'Output model hash differs')
+        need(old[model_start:write_start] == new[model_start:write_start], 'Model descriptor bytes changed')
+        spans.append((write_start, model_end))
     spans += [(0xEB29FC,0xEB2A08),(0x14EAA90,0x14EAA98),(len(old)-11,len(old)-3),(len(old)-2,len(old))]
     end = 0
     for lo,hi in sorted(spans):
@@ -113,27 +130,35 @@ def verify_pair(original, candidate, features=None, *, expected_version=None, ex
         end = hi
     need(old[end:] == new[end:], 'Unlisted final change')
     from z8patch.contract import verify_contract
-    contract=verify_contract(old,new,features)
-    return dict(status='PASS',composition_contract=contract, input_sha256=sha(original), output_sha256=sha(candidate),
-                output_identity=identity.decode(), features=sorted(features), patch_matches_reviewed_profile=True,
-                official_input_verified=True, requested_identity_checked=expected_version is not None,
-                requested_features_checked=requested_features,
-                all_non_patch_EG_bytes_preserved=True, other_modules_preserved=True,
-                scope='Offline byte equivalence and integrity; not a camera test')
+    contract = verify_contract(old, new, features) if features else None
+    result = dict(status='PASS',composition_contract=contract, input_sha256=sha(original), output_sha256=sha(candidate),
+                  output_identity=identity.decode(), features=sorted(features), patch_matches_reviewed_profile=True,
+                  official_input_verified=True, requested_identity_checked=expected_version is not None,
+                  requested_features_checked=requested_features,
+                  all_non_patch_EG_bytes_preserved=True, other_modules_preserved=True,
+                  scope='Offline byte equivalence and integrity; not a camera test')
+    if model_profile is not None:
+        result['model'] = dict(id=expected_model, module=model_profile['module'], offset=model_start, bytes=model_size,
+                               stock_sha256=model_profile['stock_sha256'], sha256=model_profile['sha256'],
+                               write_offset=write_start, write_bytes=model_end - write_start)
+    return result
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('original',type=Path)
     ap.add_argument('candidate',type=Path)
-    ap.add_argument('--features', nargs='+', choices=('video-recording','log-colour','still-photo-tools','raw-precapture'), help='Expected new features; otherwise detect changed entry hooks')
+    ap.add_argument('--features', nargs='*', choices=('video-recording','log-colour','still-photo-tools','raw-precapture'),
+                    help='Expected new features; use with no values for model-only, or omit to detect entry hooks')
+    ap.add_argument('--model', help='Expected reviewed model ID (qdata-ani)')
     ap.add_argument('--version', help='Expected output version NN.NN; otherwise check identity consistency only')
     ap.add_argument('--tag', help='Expected output tag; requires --version; default p0 when --version is set')
     a = ap.parse_args()
     # Bound file reads before decoding.
     need(a.original.stat().st_size == a.candidate.stat().st_size == 99051117, 'Wrong file lengths')
     print(json.dumps(verify_pair(a.original.read_bytes(),a.candidate.read_bytes(),a.features,
-                                expected_version=a.version, expected_tag=a.tag),indent=2))
+                                expected_version=a.version, expected_tag=a.tag,
+                                expected_model=a.model),indent=2))
 
 
 if __name__ == '__main__':

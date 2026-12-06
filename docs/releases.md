@@ -43,10 +43,11 @@ python tests/validate_f_lut.py
 python tools/check_repository.py --all
 cd /path/to/extracted/NikonFirmwarePatch-VERSION
 python tests/validate_combinations.py --stock /path/to/Z_8_0311.bin --report /path/to/combinations-report.json
+python tests/validate_model.py --stock /path/to/Z_8_0311.bin --model /path/to/QDATA_ANI.BIN --report /path/to/model-report.json
 python tests/validate_prebuilt_cli.py --stock /path/to/Z_8_0311.bin --report /path/to/prebuilt-cli-report.json
 ```
 
-最后两项要用预编译单元，所以在解开的 toolkit 目录里运行；Git 检出不带机器码。`validate_combinations.py` 并行检查 15 种组合，`--jobs` 默认最多 6 个，每个进程约占 1.5 GB 内存，报告顺序与逐个检查时相同。
+最后三项使用预编译单元，在解开的 toolkit 目录里运行。`validate_combinations.py` 并行检查 15 种组合，`--jobs` 默认最多 6 个，每个进程约占 1.5 GB 内存，报告顺序与逐个检查时相同。`validate_model.py` 使用本地模型验证三种选择的重复构建，并检查错误输入、封装损坏和范围冲突的拒绝行为。
 
 `build_release.py` 同时生成工具包和 F LUT 两个 ZIP 及 `SHA256SUMS.txt`。Mac app 按 [macos/README.md](../macos/README.md) 从这个工具包 ZIP 构建，签名公证后把它输出的 DMG 校验行并入同一份 `SHA256SUMS.txt`。发布工具只纳入明确列出的已提交文件。独立检查器核对成员、源码字节、代码及来源，额外固件、缺失文件和错误身份会被拒绝。附件保持不可变，修订发布新版本。
 
@@ -63,3 +64,5 @@ The four groups ship in v0.5.1. A release has four assets: the command-line tool
 The toolkit ZIP carries what builds and verifies firmware: `patch.py`, `verify.py`, feature source, recipes and icons, tests and checkers, the license, changelog and text guides, plus twenty matching compiled patch units. Other tracked files stay in the repository and in GitHub’s source archive of the tag: screenshots, the colour report with its figures, data and plotting scripts, the optional F LUT (offered as its own download), earlier validation pages, repository configuration, publisher-only tools, and the macOS app source (the app ships as its own disk image). `tools/check_release.py` assigns every tracked file to one of the two lists, and the release tool refuses unassigned files. Original/full modified firmware, camera media, runtimes and compilers are not distributed.
 
 Source checkouts use explicit source compilation or the toolkit of the same release. Independent verification checks the exact input, declared edits, untouched bytes, other modules and identities. Release assets are built from a clean reviewed commit and retain that identity. Windows firmware jobs verify the published toolkit digest and source commit, then build from its extracted files on Python 3.12 and 3.13.
+
+Run `tests/validate_model.py` in the extracted toolkit with a local C 3.11 package and reviewed `QDATA_ANI.BIN`. It checks repeat builds of the three selections and rejection of incorrect inputs, damaged packages, and overlapping edit ranges.

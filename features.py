@@ -1,4 +1,4 @@
-"""Compose four feature groups against one exact original C3.11 payload."""
+"""Compose feature groups and an optional model against the original C3.11 payload."""
 import binascii
 import json
 import re
@@ -10,23 +10,48 @@ from z8patch.compiled import load
 from z8patch.shared import Strings, VideoMenu, loader
 
 FEATURES = ('video-recording','log-colour','still-photo-tools','raw-precapture')
+MODEL_ID = 'qdata-ani'
 ROOT = Path(__file__).resolve().parent
 STOCK_SHA = 'f85e0138e2f5e660ece8560de62e0d12cb795e0e14983e50f20b61dce906c46c'
 
 
-def selected_features(features):
-    require(features and len(features)==len(set(features)) and set(features)<=set(FEATURES),
+def selected_features(features, *, allow_empty=False):
+    features = features or ()
+    require((features or allow_empty) and len(features)==len(set(features)) and set(features)<=set(FEATURES),
             'Select one or more supported features, without duplicates')
     return [f for f in FEATURES if f in features]
 
 
-def compatibility(eg, features):
-    chosen = selected_features(features)
+def compatibility(eg, features, *, allow_empty=False):
+    chosen = selected_features(features, allow_empty=allow_empty)
     require(len(eg)==81807711 and sha(eg)==STOCK_SHA, 'Incompatible input: exact original C3.11 EG required')
+    identity = eg[0x14EAA90:0x14EAA98].decode()
+    if not chosen:
+        return {}, identity
     recipes=json.loads((ROOT/'resources/combinations.json').read_text())
     profile=dict(recipes['profiles']['+'.join(chosen)])
     profile['patches']=[recipes['patches'][i] for i in profile['patches']]
-    return {'composition':profile}, eg[0x14EAA90:0x14EAA98].decode()
+    return {'composition':profile}, identity
+
+
+def model_recipe():
+    return json.loads((ROOT / 'resources/models.json').read_text())[MODEL_ID]
+
+
+def check_model(eg, model):
+    recipe = model_recipe()
+    offset, size = int(recipe['offset'], 16), recipe['bytes']
+    prefix = recipe['parameter_offset']
+    require(0 <= offset and 0 < prefix < size and offset + size <= len(eg) - 2,
+            'Reviewed model range is outside EG')
+    original = eg[offset:offset + size]
+    require(sha(original) == recipe['stock_sha256'], 'Original QDATA animal model differs')
+    require(len(model) == size and sha(model) == recipe['sha256'],
+            'Model must match the reviewed QDATA_ANI.BIN length and SHA-256')
+    require(model[:prefix] == original[:prefix], 'Model descriptor bytes differ')
+    return dict(id=MODEL_ID, module=recipe['module'], offset=offset, bytes=size,
+                stock_sha256=recipe['stock_sha256'], sha256=recipe['sha256'],
+                write_offset=offset + prefix, write_bytes=size - prefix)
 
 
 def compose(eg, features, compiler='clang', code_source='prebuilt', *, check_recipe=True):
@@ -161,12 +186,21 @@ def compose(eg, features, compiler='clang', code_source='prebuilt', *, check_rec
     return img, detail, rows
 
 
-def build(eg, version, tag, features, compiler='clang', code_source='prebuilt'):
-    chosen = selected_features(features)
-    profiles, old_identity = compatibility(eg,chosen)
+def build(eg, version, tag, features, compiler='clang', code_source='prebuilt', *, model=None):
+    chosen = selected_features(features, allow_empty=model is not None)
+    profiles, old_identity = compatibility(eg, chosen, allow_empty=model is not None)
     public_words(version)
     require(re.fullmatch(r'[a-z][0-9]',tag), 'Tag must be a lowercase letter and digit')
-    img, detail, _ = compose(eg,chosen,compiler,code_source)
+    model_info = check_model(eg, model) if model is not None else None
+    if chosen:
+        img, detail, _ = compose(eg, chosen, compiler, code_source)
+    else:
+        img, detail = Image(eg), {}
+    if model_info is not None:
+        at = model_info['write_offset']
+        prefix = at - model_info['offset']
+        original = eg[at:at + model_info['write_bytes']]
+        img.put(at, model[prefix:], 'QDATA_ANI model parameters', expect=original)
     text = f'{version}.{tag}'.encode()
     for at, raw, why in [(0xEB29FC,public_words(version),'public version'),
                          (0x14EAA90,text,'runtime identity'),(len(eg)-11,text,'trailer identity')]:
@@ -184,6 +218,9 @@ def build(eg, version, tag, features, compiler='clang', code_source='prebuilt'):
                          before_sha256=sha(e['old']),after_sha256=sha(e['new'])))
         end=e['end']
     require(result[end:]==eg[end:],'Unlisted final change')
-    return result,dict(features=chosen,input_identity=old_identity,output_identity=text.decode(),
-                       profiles={k:v['id'] for k,v in profiles.items()},edits=rows,preserved_ranges=preserved,
-                       all_bytes_outside_edits_preserved=True,details=detail)
+    report = dict(features=chosen,input_identity=old_identity,output_identity=text.decode(),
+                  profiles={k:v['id'] for k,v in profiles.items()},edits=rows,preserved_ranges=preserved,
+                  all_bytes_outside_edits_preserved=True,details=detail)
+    if model_info is not None:
+        report['model'] = model_info
+    return result, report

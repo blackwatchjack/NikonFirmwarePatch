@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build selected experimental Nikon Z8 features from a user-supplied update package."""
+"""Build selected Nikon Z8 features and an optional model from a local update package."""
 import argparse
 import json
 import os
@@ -8,19 +8,20 @@ import sys
 import subprocess
 
 sys.dont_write_bytecode = True
-from z8prores.package import Package, PACKAGE_BYTES, RESOURCES, require, require_official_input, sha
-from features import build, compatibility, FEATURES
+from z8prores.package import Package, PACKAGE_BYTES, require, require_official_input, sha
+from features import FEATURES, MODEL_ID, build, check_model, compatibility, model_recipe
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('firmware', type=Path, help='User-supplied complete Z8 firmware .bin')
     ap.add_argument('--check', action='store_true', help='Read-only input compatibility and integrity check')
-    ap.add_argument('--version', help='Output version NN.NN; choose a distinct identity for a different feature set')
+    ap.add_argument('--version', help='Output version NN.NN; choose a distinct identity for different firmware content')
     ap.add_argument('--tag', default='p0', help='Internal revision suffix: lowercase letter plus digit; default p0')
     group = ap.add_mutually_exclusive_group()
     group.add_argument('--features', nargs='+', choices=FEATURES, help='Explicit nonempty selection of the four feature groups')
     group.add_argument('--interactive', action='store_true', help='Choose one or more of the four features')
+    ap.add_argument('--model', type=Path, help='Local reviewed QDATA_ANI.BIN; usable on its own or with features')
     ap.add_argument('--code-source', choices=['prebuilt', 'source'], default='prebuilt',
                     help='Native patch code: reviewed prebuilt Release bytes (default), or explicitly compile from source')
     ap.add_argument('--compiler', help='Clang executable; requires --code-source source; default clang')
@@ -38,8 +39,8 @@ def main():
         parts=[v.strip() for v in choice.split(',')]
         require(parts and len(parts)==len(set(parts)) and (parts==['5'] or all(p in ('1','2','3','4') for p in parts)), 'Select 1,2,3,4 or 5 for all')
         a.features=list(FEATURES) if parts==['5'] else [FEATURES[int(p)-1] for p in parts]
-    require(a.check or a.features, 'Choose --features or --interactive explicitly')
-    selected = a.features or list(FEATURES)
+    require(a.check or a.features or a.model is not None, 'Choose --features, --interactive or --model explicitly')
+    selected = a.features or (list(FEATURES) if a.check and a.model is None else [])
     require(a.firmware.is_file(), 'Input must be a regular firmware file')
     require(a.firmware.stat().st_size == PACKAGE_BYTES, 'Unsupported firmware length')
     if not a.check:
@@ -47,18 +48,28 @@ def main():
     data = a.firmware.read_bytes()
     require_official_input(data)
     package = Package(data)
-    profiles, identity = compatibility(package.eg, selected)
+    model = None
+    if a.model is not None:
+        require(a.model.is_file(), 'Model must be a regular file')
+        with a.model.open('rb') as f:
+            model = f.read(model_recipe()['bytes'] + 1)
     if a.check:
-        print(json.dumps(dict(status='COMPATIBLE', input_sha256=package.sha256,
-                              identity=identity, features=selected,
-                              profiles={f:p['id'] for f,p in profiles.items()}, modules=package.modules), indent=2))
+        profiles, identity = compatibility(package.eg, selected, allow_empty=model is not None)
+        result = dict(status='COMPATIBLE', input_sha256=package.sha256,
+                      identity=identity, features=selected,
+                      profiles={f:p['id'] for f,p in profiles.items()}, modules=package.modules)
+        if model is not None:
+            result['model'] = check_model(package.eg, model)
+        print(json.dumps(result, indent=2))
         return
-    eg, report = build(package.eg, a.version, a.tag, selected, a.compiler or 'clang', a.code_source)
+    eg, report = build(package.eg, a.version, a.tag, selected, a.compiler or 'clang', a.code_source, model=model)
     module_name = 'eg2070_' + a.version.replace('.', '') + a.tag + '.bi'
     packet, checked = package.replace_eg(eg, module_name)
     name = 'Z_8_' + a.version.replace('.', '') + '.bin'
     from verify import verify_pair
-    independent = verify_pair(data, packet, selected, expected_version=a.version, expected_tag=a.tag)
+    expected_model = MODEL_ID if model is not None else None
+    independent = verify_pair(data, packet, selected, expected_version=a.version, expected_tag=a.tag,
+                              expected_model=expected_model)
     root=Path(__file__).resolve().parent
     release=root/'release-manifest.json'
     provenance={'source_commit':None, 'source_tree_clean':None}
@@ -84,6 +95,8 @@ def main():
                                  and not any(x in p.relative_to(Path(__file__).resolve().parent).parts for x in ('.git','build','local_data','.venv','venv','__pycache__'))},
                   independent_verification=independent,
                   scope='Selected features plus their declared shared resources, identity and checksums only; this newly generated combination requires camera testing')
+    if model is not None:
+        report['scope'] = 'Selected features and model, declared edit ranges, identity and checksums; offline verification'
     if 'raw-precapture' in selected:
         report['capture_control'] = dict(control='camera-menu', configuration_required=False,
                                         history_ceiling=30, c15=True, c30=True,
@@ -103,8 +116,11 @@ def main():
     with (a.output / 'manifest.json').open('x') as f:
         json.dump(report, f, ensure_ascii=False, indent=2)
         f.write('\n')
-    print(json.dumps(dict(status=report['status'], output=str(a.output / name), sha256=report['output_sha256'],
-                          features=selected, input_identity=identity, output_identity=report['output_identity']), ensure_ascii=False, indent=2))
+    result = dict(status=report['status'], output=str(a.output / name), sha256=report['output_sha256'],
+                  features=selected, input_identity=report['input_identity'], output_identity=report['output_identity'])
+    if expected_model is not None:
+        result['model'] = expected_model
+    print(json.dumps(result, ensure_ascii=False, indent=2))
 
 
 if __name__ == '__main__':
