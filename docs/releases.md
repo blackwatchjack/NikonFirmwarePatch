@@ -65,4 +65,4 @@ The toolkit ZIP carries what builds and verifies firmware: `patch.py`, `verify.p
 
 Source checkouts use explicit source compilation or the toolkit of the same release. Independent verification checks the exact input, declared edits, untouched bytes, other modules and identities. Release assets are built from a clean reviewed commit and retain that identity. Windows firmware jobs verify the published toolkit digest and source commit, then build from its extracted files on Python 3.12 and 3.13.
 
-Run `tests/validate_model.py` in the extracted toolkit with a local C 3.11 package and reviewed `QDATA_ANI.BIN`. It checks repeat builds of the three selections and rejection of incorrect inputs, damaged packages, and overlapping edit ranges.
+Run `tests/validate_model.py` in the extracted toolkit with a local C 3.11 package and a reviewed model binary (such as `QDATA_ANI.BIN` or `QDATA_ANI_CAL.BIN`). It checks repeat builds of the three selections and rejection of incorrect inputs, damaged packages, mismatched model IDs, and overlapping edit ranges.

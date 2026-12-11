@@ -9,7 +9,7 @@ import subprocess
 
 sys.dont_write_bytecode = True
 from z8prores.package import Package, PACKAGE_BYTES, require, require_official_input, sha
-from features import FEATURES, MODEL_ID, build, check_model, compatibility, model_recipe
+from features import FEATURES, build, check_model, compatibility, max_model_bytes
 
 
 def main():
@@ -21,7 +21,7 @@ def main():
     group = ap.add_mutually_exclusive_group()
     group.add_argument('--features', nargs='+', choices=FEATURES, help='Explicit nonempty selection of the four feature groups')
     group.add_argument('--interactive', action='store_true', help='Choose one or more of the four features')
-    ap.add_argument('--model', type=Path, help='Local reviewed QDATA_ANI.BIN; usable on its own or with features')
+    ap.add_argument('--model', type=Path, help='Local reviewed model binary (e.g. QDATA_ANI.BIN, QDATA_ANI_CAL.BIN); usable on its own or with features')
     ap.add_argument('--code-source', choices=['prebuilt', 'source'], default='prebuilt',
                     help='Native patch code: reviewed prebuilt Release bytes (default), or explicitly compile from source')
     ap.add_argument('--compiler', help='Clang executable; requires --code-source source; default clang')
@@ -52,7 +52,7 @@ def main():
     if a.model is not None:
         require(a.model.is_file(), 'Model must be a regular file')
         with a.model.open('rb') as f:
-            model = f.read(model_recipe()['bytes'] + 1)
+            model = f.read(max_model_bytes() + 1)
     if a.check:
         profiles, identity = compatibility(package.eg, selected, allow_empty=model is not None)
         result = dict(status='COMPATIBLE', input_sha256=package.sha256,
@@ -67,7 +67,7 @@ def main():
     packet, checked = package.replace_eg(eg, module_name)
     name = 'Z_8_' + a.version.replace('.', '') + '.bin'
     from verify import verify_pair
-    expected_model = MODEL_ID if model is not None else None
+    expected_model = report['model']['id'] if model is not None else None
     independent = verify_pair(data, packet, selected, expected_version=a.version, expected_tag=a.tag,
                               expected_model=expected_model)
     root=Path(__file__).resolve().parent

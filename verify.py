@@ -150,7 +150,7 @@ def main():
     ap.add_argument('candidate',type=Path)
     ap.add_argument('--features', nargs='*', choices=('video-recording','log-colour','still-photo-tools','raw-precapture'),
                     help='Expected new features; use with no values for model-only, or omit to detect entry hooks')
-    ap.add_argument('--model', help='Expected reviewed model ID (qdata-ani)')
+    ap.add_argument('--model', help='Expected reviewed model ID (e.g. qdata-ani, qdata-ani-cal)')
     ap.add_argument('--version', help='Expected output version NN.NN; otherwise check identity consistency only')
     ap.add_argument('--tag', help='Expected output tag; requires --version; default p0 when --version is set')
     a = ap.parse_args()

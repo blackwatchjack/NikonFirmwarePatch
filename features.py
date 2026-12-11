@@ -34,22 +34,40 @@ def compatibility(eg, features, *, allow_empty=False):
     return {'composition':profile}, identity
 
 
-def model_recipe():
-    return json.loads((ROOT / 'resources/models.json').read_text())[MODEL_ID]
+def model_recipes():
+    return json.loads((ROOT / 'resources/models.json').read_text())
 
 
-def check_model(eg, model):
-    recipe = model_recipe()
+def model_recipe(model_id=MODEL_ID):
+    recipes = model_recipes()
+    require(model_id in recipes, f'Unknown reviewed model ID: {model_id}')
+    return recipes[model_id]
+
+
+def max_model_bytes():
+    return max(recipe['bytes'] for recipe in model_recipes().values())
+
+
+def check_model(eg, model, model_id=None):
+    recipes = model_recipes()
+    digest = sha(model)
+    if model_id is not None:
+        require(model_id in recipes, f'Unknown reviewed model ID: {model_id}')
+        candidates = [(model_id, recipes[model_id])]
+    else:
+        candidates = [(name, r) for name, r in recipes.items() if len(model) == r['bytes'] and digest == r['sha256']]
+    require(len(candidates) == 1, 'Model must match a reviewed model length and SHA-256')
+    matched_id, recipe = candidates[0]
     offset, size = int(recipe['offset'], 16), recipe['bytes']
     prefix = recipe['parameter_offset']
     require(0 <= offset and 0 < prefix < size and offset + size <= len(eg) - 2,
             'Reviewed model range is outside EG')
     original = eg[offset:offset + size]
-    require(sha(original) == recipe['stock_sha256'], 'Original QDATA animal model differs')
-    require(len(model) == size and sha(model) == recipe['sha256'],
-            'Model must match the reviewed QDATA_ANI.BIN length and SHA-256')
+    require(sha(original) == recipe['stock_sha256'], 'Original model bytes differ')
+    require(len(model) == size and digest == recipe['sha256'],
+            'Model must match a reviewed model length and SHA-256')
     require(model[:prefix] == original[:prefix], 'Model descriptor bytes differ')
-    return dict(id=MODEL_ID, module=recipe['module'], offset=offset, bytes=size,
+    return dict(id=matched_id, module=recipe['module'], offset=offset, bytes=size,
                 stock_sha256=recipe['stock_sha256'], sha256=recipe['sha256'],
                 write_offset=offset + prefix, write_bytes=size - prefix)
 
@@ -200,7 +218,7 @@ def build(eg, version, tag, features, compiler='clang', code_source='prebuilt', 
         at = model_info['write_offset']
         prefix = at - model_info['offset']
         original = eg[at:at + model_info['write_bytes']]
-        img.put(at, model[prefix:], 'QDATA_ANI model parameters', expect=original)
+        img.put(at, model[prefix:], f"{model_info['id']} model parameters", expect=original)
     text = f'{version}.{tag}'.encode()
     for at, raw, why in [(0xEB29FC,public_words(version),'public version'),
                          (0x14EAA90,text,'runtime identity'),(len(eg)-11,text,'trailer identity')]:
